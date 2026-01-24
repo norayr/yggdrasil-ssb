@@ -251,6 +251,56 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             margin-bottom: 8px;
         }
         
+        .feed-files {
+            margin-top: 12px;
+        }
+        
+        .feed-file-ref {
+            display: inline-block;
+            padding: 6px 12px;
+            background: #e8f4f8;
+            border-radius: 4px;
+            font-size: 12px;
+            font-family: monospace;
+            color: #2980b9;
+            margin-right: 8px;
+            margin-bottom: 8px;
+        }
+        
+        .feed-actions {
+            margin-top: 12px;
+            padding-top: 8px;
+            border-top: 1px solid #f5f5f5;
+            display: flex;
+            gap: 10px;
+        }
+        
+        .like-btn {
+            padding: 4px 12px;
+            background: #fff;
+            border: 1px solid #95a5a6;
+            color: #7f8c8d;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 12px;
+            transition: all 0.2s;
+        }
+        
+        .like-btn:hover {
+            background: #ecf0f1;
+            border-color: #7f8c8d;
+        }
+        
+        .like-btn.liked {
+            background: #e3f2fd;
+            border-color: #2196f3;
+            color: #1976d2;
+        }
+        
+        .like-btn.liked:hover {
+            background: #bbdefb;
+        }
+        
         .feed-type {
             display: inline-block;
             margin-top: 8px;
@@ -376,7 +426,10 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                 </div>
                 <div class="post-form">
                     <textarea id="postText" placeholder="Write a message..."></textarea>
-                    <button onclick="publishPost()">Publish</button>
+                    <div style="margin-top: 10px; display: flex; gap: 10px; align-items: center;">
+                        <input type="file" id="fileInput" style="flex: 1;">
+                        <button onclick="publishPost()">Publish</button>
+                    </div>
                 </div>
             </div>
             
@@ -482,6 +535,27 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                             '</div>';
                     }
                     
+                    let filesHtml = '';
+                    if (entry.files && entry.files.length > 0) {
+                        filesHtml = '<div class="feed-files">' + 
+                            entry.files.map(file => 
+                                `<span class="feed-file-ref" title="${escapeHtml(file.name || 'file')}">📎 ${escapeHtml(file.name || 'file')}</span>`
+                            ).join('') + 
+                            '</div>';
+                    }
+                    
+                    let actionsHtml = '';
+                    if (entry.type === 'post' && entry.key) {
+                        const likes = entry.likes || {count: 0, user_liked: false};
+                        const likeText = likes.user_liked ? '💙 Unlike' : '🤍 Like';
+                        const likeClass = likes.user_liked ? 'like-btn liked' : 'like-btn';
+                        const likeCountText = likes.count > 0 ? ` (${likes.count})` : '';
+                        
+                        actionsHtml = `<div class="feed-actions">
+                            <button class="${likeClass}" onclick="likePost('${entry.key}', ${likes.user_liked})">${likeText}${likeCountText}</button>
+                        </div>`;
+                    }
+                    
                     return `
                         <div class="feed-item">
                             <div class="feed-header">
@@ -490,7 +564,9 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                             </div>
                             <div class="feed-content">${escapeHtml(entry.text)}</div>
                             ${imagesHtml}
+                            ${filesHtml}
                             <span class="feed-type">${entry.type}</span>
+                            ${actionsHtml}
                         </div>
                     `;
                 }).join('');
@@ -503,30 +579,90 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         
         async function publishPost() {
             const text = document.getElementById('postText').value;
+            const fileInput = document.getElementById('fileInput');
+            const file = fileInput.files[0];
             
-            if (!text.trim()) {
-                showMessage('Please enter a message', 'error');
+            // If there's a file, use the file upload endpoint
+            if (file) {
+                const formData = new FormData();
+                formData.append('file', file);
+                formData.append('text', text);
+                
+                try {
+                    const response = await fetch('/api/post-with-file', {
+                        method: 'POST',
+                        body: formData
+                    });
+                    
+                    const result = await response.json();
+                    
+                    if (response.ok) {
+                        showMessage('Post with file published!', 'success');
+                        document.getElementById('postText').value = '';
+                        fileInput.value = '';
+                        setTimeout(() => refreshFeed(), 1000);
+                    } else {
+                        showMessage(result.error || 'Failed to post', 'error');
+                    }
+                } catch (error) {
+                    showMessage('Error posting with file', 'error');
+                }
+            } else {
+                // No file, just post text
+                if (!text.trim()) {
+                    showMessage('Please enter a message', 'error');
+                    return;
+                }
+                
+                try {
+                    const response = await fetch('/api/post', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ text })
+                    });
+                    
+                    const result = await response.json();
+                    
+                    if (response.ok) {
+                        showMessage('Message posted successfully!', 'success');
+                        document.getElementById('postText').value = '';
+                        setTimeout(() => refreshFeed(), 1000);
+                    } else {
+                        showMessage(result.error || 'Failed to post message', 'error');
+                    }
+                } catch (error) {
+                    showMessage('Error posting message', 'error');
+                }
+            }
+        }
+        
+        async function likePost(messageKey, isLiked) {
+            if (!messageKey) {
+                showMessage('Cannot like: message key not available', 'error');
                 return;
             }
             
             try {
-                const response = await fetch('/api/post', {
+                const response = await fetch('/api/like', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ text })
+                    body: JSON.stringify({ 
+                        message_id: messageKey,
+                        unlike: isLiked  // If already liked, send unlike
+                    })
                 });
                 
                 const result = await response.json();
                 
                 if (response.ok) {
-                    showMessage('Message posted successfully!', 'success');
-                    document.getElementById('postText').value = '';
-                    setTimeout(() => refreshFeed(), 1000);
+                    showMessage(result.message || (isLiked ? 'Unliked!' : 'Liked!'), 'success');
+                    // Reload feed to show updated like status
+                    loadFeed();
                 } else {
-                    showMessage(result.error || 'Failed to post message', 'error');
+                    showMessage(result.error || 'Failed to like', 'error');
                 }
             } catch (error) {
-                showMessage('Error posting message', 'error');
+                showMessage('Error liking post', 'error');
             }
         }
         
@@ -690,41 +826,76 @@ def get_whoami():
     return ""
 
 def get_log(limit=100):
-    """Get SSB log entries"""
+    """Get SSB log entries - returns list of (key, entry) tuples"""
     stdout, stderr, code = run_sbotcli(['log'])
     if code != 0:
         return []
     
-    # Better JSON parsing - handle both single-line and multi-line entries
+    # Parse entries line by line - each line should be a complete JSON object
+    # Format is typically: key<space>value or just the value object
     entries = []
-    buffer = ""
-    brace_count = 0
     
-    for char in stdout:
-        if char == '{':
-            if brace_count == 0:
-                buffer = '{'
-            else:
+    for line in stdout.strip().split('\n'):
+        if not line.strip():
+            continue
+        try:
+            # Try to parse as JSON directly
+            entry = json.loads(line)
+            entries.append(entry)
+        except:
+            # If that fails, try to extract JSON object
+            # Handle both single-line and multi-line by using brace counting
+            pass
+    
+    # If line-based didn't work, use brace counting method
+    if not entries:
+        buffer = ""
+        brace_count = 0
+        
+        for char in stdout:
+            if char == '{':
+                if brace_count == 0:
+                    buffer = '{'
+                else:
+                    buffer += char
+                brace_count += 1
+            elif char == '}':
                 buffer += char
-            brace_count += 1
-        elif char == '}':
-            buffer += char
-            brace_count -= 1
-            if brace_count == 0:
-                try:
-                    entry = json.loads(buffer)
-                    entries.append(entry)
-                except:
-                    pass
-                buffer = ""
-        elif brace_count > 0:
-            buffer += char
+                brace_count -= 1
+                if brace_count == 0:
+                    try:
+                        entry = json.loads(buffer)
+                        entries.append(entry)
+                    except:
+                        pass
+                    buffer = ""
+            elif brace_count > 0:
+                buffer += char
     
     return entries[-limit:] if entries else []
 
 def parse_feed_entry(entry):
     """Parse a feed entry into displayable format"""
     try:
+        import hashlib
+        import base64
+        
+        # Compute SSB message key
+        # The key is SHA256 hash of the canonical JSON of the ENTIRE message
+        # Canonical = sorted keys, no whitespace, specific encoding
+        try:
+            # SSB uses very specific JSON canonicalization
+            canonical = json.dumps(entry, separators=(',', ':'), sort_keys=True, ensure_ascii=False)
+            hash_bytes = hashlib.sha256(canonical.encode('utf-8')).digest()
+            # SSB format: % + base64(hash) + .sha256
+            key = '%' + base64.standard_b64encode(hash_bytes).decode('ascii') + '.sha256'
+        except Exception as e:
+            # Fallback identifier if hash computation fails
+            sequence = entry.get('sequence', 0)
+            author = entry.get('author', '')[:15]
+            key = f"msg{sequence}:{author}"
+            print(f"Warning: Could not compute message key for seq {sequence}: {e}")
+        
         author = entry.get('value', {}).get('author', entry.get('author', 'unknown'))
         content = entry.get('value', {}).get('content', entry.get('content', {}))
         timestamp = entry.get('value', {}).get('timestamp', entry.get('timestamp', 0))
@@ -782,23 +953,35 @@ def parse_feed_entry(entry):
             port = pub_addr.get('port', 8008)
             text = f"Published pub: {host}:{port}"
         
+        elif msg_type == 'tag':
+            tagged = content.get('tagged', False)
+            tag_msg = content.get('message', '')[:30]
+            if tagged:
+                text = f"Tagged message: {tag_msg}..."
+            else:
+                text = f"Tag metadata"
+        
         else:
             text = f"({msg_type} message)"
         
         # Handle mentions (images, etc)
         mentions = content.get('mentions', [])
         images = [m for m in mentions if m.get('type', '').startswith('image/')]
+        files = [m for m in mentions if not m.get('type', '').startswith('image/')]
         
         return {
+            'key': key,
             'author': author,
             'time': time_str,
             'timestamp': timestamp,
             'type': msg_type,
             'text': text,
             'images': images,
+            'files': files,
             'raw': content
         }
     except Exception as e:
+        print(f"Error parsing entry: {e}")
         return None
 
 def get_contacts_summary(entries):
@@ -839,14 +1022,43 @@ def api_whoami():
 
 @app.route('/api/feed')
 def api_feed():
-    """Get feed entries"""
+    """Get feed entries with like information"""
     limit = int(request.args.get('limit', 100))
     entries = get_log(limit)
+    my_id = get_whoami()
     
+    # First pass: collect all votes
+    votes_by_message = {}  # message_key -> {author: value}
+    
+    for entry in entries:
+        parsed = parse_feed_entry(entry)
+        if parsed and parsed['type'] == 'vote':
+            vote_link = entry.get('value', {}).get('content', entry.get('content', {})).get('vote', {}).get('link', '')
+            vote_value = entry.get('value', {}).get('content', entry.get('content', {})).get('vote', {}).get('value', 0)
+            vote_author = parsed['author']
+            
+            if vote_link:
+                if vote_link not in votes_by_message:
+                    votes_by_message[vote_link] = {}
+                votes_by_message[vote_link][vote_author] = vote_value
+    
+    # Second pass: build feed with like info, excluding vote messages
     parsed_entries = []
     for entry in reversed(entries):  # Newest first
         parsed = parse_feed_entry(entry)
-        if parsed:
+        if parsed and parsed['type'] != 'vote':  # Don't show vote messages separately
+            msg_key = parsed['key']
+            
+            # Add like information
+            likes = votes_by_message.get(msg_key, {})
+            like_count = sum(1 for v in likes.values() if v > 0)
+            user_liked = likes.get(my_id, 0) > 0
+            
+            parsed['likes'] = {
+                'count': like_count,
+                'user_liked': user_liked
+            }
+            
             parsed_entries.append(parsed)
     
     return jsonify(parsed_entries)
@@ -921,18 +1133,196 @@ def api_connect():
 
 @app.route('/api/author/<author_id>')
 def api_author_feed(author_id):
-    """Get messages from a specific author"""
+    """Get messages from a specific author with like information"""
     entries = get_log(500)
+    my_id = get_whoami()
     
+    # First pass: collect all votes
+    votes_by_message = {}
+    for entry in entries:
+        parsed = parse_feed_entry(entry)
+        if parsed and parsed['type'] == 'vote':
+            vote_link = entry.get('value', {}).get('content', entry.get('content', {})).get('vote', {}).get('link', '')
+            vote_value = entry.get('value', {}).get('content', entry.get('content', {})).get('vote', {}).get('value', 0)
+            vote_author = parsed['author']
+            
+            if vote_link:
+                if vote_link not in votes_by_message:
+                    votes_by_message[vote_link] = {}
+                votes_by_message[vote_link][vote_author] = vote_value
+    
+    # Second pass: filter by author and add like info
     author_entries = []
     for entry in reversed(entries):
         author = entry.get('value', {}).get('author', entry.get('author', ''))
         if author == author_id:
             parsed = parse_feed_entry(entry)
-            if parsed:
+            if parsed and parsed['type'] != 'vote':
+                msg_key = parsed['key']
+                
+                # Add like information
+                likes = votes_by_message.get(msg_key, {})
+                like_count = sum(1 for v in likes.values() if v > 0)
+                user_liked = likes.get(my_id, 0) > 0
+                
+                parsed['likes'] = {
+                    'count': like_count,
+                    'user_liked': user_liked
+                }
+                
                 author_entries.append(parsed)
     
     return jsonify(author_entries)
+
+@app.route('/api/like', methods=['POST'])
+def api_like():
+    """Like or unlike a message"""
+    data = request.json
+    message_id = data.get('message_id', '').strip()
+    unlike = data.get('unlike', False)  # True to unlike
+    
+    if not message_id:
+        return jsonify({'error': 'No message ID provided'}), 400
+    
+    # Create vote message
+    # value: 1 for like, 0 for unlike
+    vote_content = {
+        "type": "vote",
+        "vote": {
+            "link": message_id,
+            "value": 0 if unlike else 1,
+            "expression": "Like"
+        }
+    }
+    
+    try:
+        # Use stdin to pass JSON to sbotcli
+        import subprocess
+        process = subprocess.Popen(
+            ['sbotcli', 'publish', 'raw'],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True
+        )
+        
+        vote_json = json.dumps(vote_content)
+        try:
+            stdout, stderr = process.communicate(input=vote_json, timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            return jsonify({'error': 'Timeout publishing vote'}), 500
+        
+        code = process.returncode
+        
+        if code == 0:
+            action = 'Unliked' if unlike else 'Liked'
+            return jsonify({'success': True, 'message': f'{action}!'})
+        else:
+            error_msg = stderr or stdout or 'Failed to publish vote'
+            print(f"Like error (code {code}): {error_msg}")  # Log for debugging
+            return jsonify({'error': error_msg}), 500
+            
+    except Exception as e:
+        print(f"Like exception: {str(e)}")  # Log for debugging
+        return jsonify({'error': str(e)}), 500
+
+@app.route('/api/post-with-file', methods=['POST'])
+def api_post_with_file():
+    """Publish a post with an attached file (blob)"""
+    if 'file' not in request.files:
+        return jsonify({'error': 'No file provided'}), 400
+    
+    file = request.files['file']
+    text = request.form.get('text', '').strip()
+    
+    if not file.filename:
+        return jsonify({'error': 'No file selected'}), 400
+    
+    # Save file temporarily
+    import tempfile
+    import os
+    with tempfile.NamedTemporaryFile(delete=False) as tmp:
+        file.save(tmp.name)
+        tmp_path = tmp.name
+    
+    try:
+        # Add blob using subprocess with proper timeout handling
+        import subprocess
+        process = subprocess.Popen(
+            ['sbotcli', 'blobs', 'add', tmp_path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True
+        )
+        
+        try:
+            stdout, stderr = process.communicate(timeout=30)  # Longer timeout for files
+        except subprocess.TimeoutExpired:
+            process.kill()
+            return jsonify({'error': 'Timeout uploading blob'}), 500
+        
+        code = process.returncode
+        
+        if code != 0:
+            error_msg = stderr or stdout or 'Failed to add blob'
+            print(f"Blob add error: {error_msg}")
+            return jsonify({'error': 'Failed to add blob: ' + error_msg}), 500
+        
+        # Extract blob reference from output
+        blob_ref = stdout.strip().split('\n')[-1].strip()
+        
+        if not blob_ref.startswith('&'):
+            print(f"Invalid blob ref: {blob_ref}")
+            return jsonify({'error': 'Invalid blob reference'}), 500
+        
+        # Determine file type
+        filename = file.filename
+        mime_type = file.content_type or 'application/octet-stream'
+        
+        # Create post with mention
+        post_content = {
+            "type": "post",
+            "text": text or filename,
+            "mentions": [
+                {
+                    "link": blob_ref,
+                    "name": filename,
+                    "type": mime_type
+                }
+            ]
+        }
+        
+        # Publish using stdin
+        process = subprocess.Popen(
+            ['sbotcli', 'publish', 'raw'],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True
+        )
+        
+        try:
+            stdout, stderr = process.communicate(input=json.dumps(post_content), timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            return jsonify({'error': 'Timeout publishing post'}), 500
+        
+        code = process.returncode
+        
+        if code == 0:
+            return jsonify({'success': True, 'message': 'Posted with file!', 'blob_ref': blob_ref})
+        else:
+            error_msg = stderr or stdout or 'Failed to publish'
+            print(f"Post with file error: {error_msg}")
+            return jsonify({'error': 'Failed to publish: ' + error_msg}), 500
+            
+    finally:
+        # Clean up temp file
+        try:
+            os.unlink(tmp_path)
+        except:
+            pass
 
 if __name__ == '__main__':
     print("Starting SSB Web UI (single-file version)...")
