@@ -8,7 +8,7 @@ import subprocess
 import json
 import re
 from datetime import datetime
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, Response
 from collections import defaultdict
 
 app = Flask(__name__)
@@ -528,10 +528,26 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                     
                     let imagesHtml = '';
                     if (entry.images && entry.images.length > 0) {
-                        imagesHtml = '<div class="feed-images">' + 
-                            entry.images.map(img => 
-                                `<span class="feed-image-ref" title="${escapeHtml(img.name || 'image')}">🖼️ ${escapeHtml(img.name || 'image')}</span>`
-                            ).join('') + 
+                        imagesHtml = '<div class="feed-images">' +
+                            entry.images.map(img => {
+                                const ref = img.link || '';
+                                const mime = img.type || 'application/octet-stream';
+                                const name = img.name || 'image';
+                                const src = `/blob?ref=${encodeURIComponent(ref)}&type=${encodeURIComponent(mime)}`;
+                                return `
+                                    <div style="margin-bottom: 10px;">
+                                        <div style="font-size:12px; font-family:monospace; color:#7f8c8d; margin-bottom:6px;">
+                                            🖼️ ${escapeHtml(name)}
+                                        </div>
+                                        <img
+                                            src="${src}"
+                                            alt="${escapeHtml(name)}"
+                                            style="max-width: 520px; width: 100%; height: auto; border-radius: 6px; border: 1px solid #ecf0f1;"
+                                            onerror="onImageError(this, '${escapeHtml(ref)}', '${escapeHtml(mime)}', '${escapeHtml(name)}')"
+                                        />
+                                    </div>
+                                `;
+                            }).join('') +
                             '</div>';
                     }
                     
@@ -776,6 +792,54 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             div.textContent = text;
             return div.innerHTML;
         }
+
+
+        function onImageError(imgEl, ref, mime, name) {
+            const wrapper = document.createElement('div');
+            wrapper.style.padding = '10px';
+            wrapper.style.border = '1px dashed #ccc';
+            wrapper.style.borderRadius = '6px';
+            wrapper.style.background = '#fafafa';
+            wrapper.innerHTML = `
+                <div style="font-size:12px; color:#7f8c8d; margin-bottom:8px;">
+                    Missing blob: <span style="font-family:monospace;">${ref}</span>
+                </div>
+                <button style="padding:6px 10px; border:none; border-radius:4px; cursor:pointer; background:#3498db; color:white;"
+                        onclick="fetchBlobAndRetry(this, '${ref}', '${mime}')">
+                    Fetch blob from peers
+                </button>
+            `;
+            imgEl.replaceWith(wrapper);
+        }
+
+        async function fetchBlobAndRetry(btnEl, ref, mime) {
+            btnEl.disabled = true;
+            btnEl.textContent = 'Requesting...';
+
+            try {
+                const response = await fetch('/api/blob-want', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ref })
+                });
+                const data = await response.json();
+
+                if (!response.ok) {
+                    btnEl.textContent = 'Fetch failed';
+                    showMessage(data.error || 'Failed to request blob', 'error');
+                    return;
+                }
+
+                btnEl.textContent = 'Requested! Retrying...';
+                setTimeout(() => {
+                    refreshFeed();
+                }, 1500);
+            } catch (e) {
+                btnEl.textContent = 'Fetch error';
+                showMessage('Error requesting blob', 'error');
+            }
+        }
+
         
         // Load data on page load
         window.addEventListener('DOMContentLoaded', () => {
@@ -810,6 +874,60 @@ def run_sbotcli(args):
         return "", "Command timeout", 1
     except Exception as e:
         return "", str(e), 1
+
+
+# --- Blob serving (images/files) -------------------------------------------
+
+BLOB_REF_RE = re.compile(r'^&[A-Za-z0-9+/=]+\.sha256$')
+
+def run_sbotcli_bytes(args, timeout=45):
+    """Execute sbotcli command and return raw bytes on stdout."""
+    try:
+        cmd = ['sbotcli'] + args
+        result = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        return result.stdout, result.stderr, result.returncode
+    except subprocess.TimeoutExpired:
+        return b"", b"Command timeout", 1
+    except Exception as e:
+        return b"", str(e).encode('utf-8', 'replace'), 1
+
+@app.route('/blob')
+def serve_blob():
+    """Serve an SSB blob to the browser: /blob?ref=&...sha256&type=image/png"""
+    ref = (request.args.get('ref') or '').strip()
+    mime = (request.args.get('type') or '').strip() or 'application/octet-stream'
+
+    if not BLOB_REF_RE.match(ref):
+        return Response("Invalid blob ref\n", status=400, mimetype="text/plain")
+
+    # Keep MIME sane (avoid weird header injection)
+    if not re.match(r'^[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]*/[a-zA-Z0-9][a-zA-Z0-9!#$&^_.+-]*$', mime):
+        mime = 'application/octet-stream'
+
+    out, err, code = run_sbotcli_bytes(['blobs', 'get', ref], timeout=45)
+    if code != 0 or not out:
+        msg = (err or b"blob not available").decode('utf-8', 'replace')
+        return Response(msg + "\n", status=404, mimetype="text/plain")
+
+    return Response(out, mimetype=mime)
+
+@app.route('/api/blob-want', methods=['POST'])
+def api_blob_want():
+    """Ask sbot to fetch a blob from peers (best-effort)."""
+    data = request.json or {}
+    ref = (data.get('ref') or '').strip()
+
+    if not BLOB_REF_RE.match(ref):
+        return jsonify({'error': 'Invalid blob ref'}), 400
+
+    stdout, stderr, code = run_sbotcli(['blobs', 'want', ref])
+
+    if code == 0:
+        return jsonify({'success': True, 'message': 'Requested blob from peers'})
+    else:
+        return jsonify({'error': (stderr or stdout or 'Failed to request blob')}), 500
+
+# --------------------------------------------------------------------------
 
 def get_whoami():
     """Get current user's feed ID"""
@@ -1247,7 +1365,7 @@ def api_post_with_file():
         tmp_path = tmp.name
     
     try:
-        # Add blob using subprocess with proper timeout handling
+        # Try Method 1: Add blob using file path
         import subprocess
         process = subprocess.Popen(
             ['sbotcli', 'blobs', 'add', tmp_path],
@@ -1264,21 +1382,81 @@ def api_post_with_file():
         
         code = process.returncode
         
+        # If method 1 failed, try method 2: stdin
+        if code != 0:
+            print(f"Method 1 (file path) failed, trying method 2 (stdin)")
+            print(f"Method 1 stderr: {stderr}")
+            
+            # Try reading file and sending via stdin
+            with open(tmp_path, 'rb') as f:
+                file_content = f.read()
+            
+            process = subprocess.Popen(
+                ['sbotcli', 'blobs', 'add'],  # No file path
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE
+            )
+            
+            try:
+                stdout, stderr = process.communicate(input=file_content, timeout=30)
+                stdout = stdout.decode('utf-8') if isinstance(stdout, bytes) else stdout
+                stderr = stderr.decode('utf-8') if isinstance(stderr, bytes) else stderr
+            except subprocess.TimeoutExpired:
+                process.kill()
+                return jsonify({'error': 'Timeout uploading blob (method 2)'}), 500
+            
+            code = process.returncode
+        
         if code != 0:
             error_msg = stderr or stdout or 'Failed to add blob'
             print(f"Blob add error: {error_msg}")
             return jsonify({'error': 'Failed to add blob: ' + error_msg}), 500
         
+        # Debug: print full output
+        print(f"Blob add stdout: {repr(stdout)}")
+        print(f"Blob add stderr: {repr(stderr)}")
+        
         # Extract blob reference from output
-        blob_ref = stdout.strip().split('\n')[-1].strip()
+        # sbotcli outputs structured logging: blobs.add="&HASH=.sha256"
+        blob_ref = None
         
-        if not blob_ref.startswith('&'):
-            print(f"Invalid blob ref: {blob_ref}")
-            return jsonify({'error': 'Invalid blob reference'}), 500
+        # Check both stdout and stderr
+        for output in [stdout, stderr]:
+            if not output:
+                continue
+            
+            # Method 1: Look for blobs.add="..." pattern (structured logging)
+            import re
+            match = re.search(r'blobs\.add="(&[A-Za-z0-9+/=]+\.sha256)"', output)
+            if match:
+                blob_ref = match.group(1)
+                print(f"Found blob ref via structured logging: {blob_ref}")
+                break
+            
+            # Method 2: Look for standalone blob reference
+            match = re.search(r'(&[A-Za-z0-9+/=]+\.sha256)', output)
+            if match:
+                blob_ref = match.group(1)
+                print(f"Found blob ref via pattern: {blob_ref}")
+                break
         
-        # Determine file type
+        if not blob_ref or not blob_ref.startswith('&'):
+            print(f"Invalid blob ref extracted: {repr(blob_ref)}")
+            print(f"Full stdout was: {repr(stdout)}")
+            return jsonify({'error': 'Invalid blob reference - could not extract from sbotcli output'}), 500
+        
+        # Determine file type with better MIME type detection
         filename = file.filename
         mime_type = file.content_type or 'application/octet-stream'
+        
+        # Try to get better MIME type from filename
+        import mimetypes
+        guessed_type, _ = mimetypes.guess_type(filename)
+        if guessed_type:
+            mime_type = guessed_type
+        
+        print(f"File: {filename}, MIME type: {mime_type}")
         
         # Create post with mention
         post_content = {
