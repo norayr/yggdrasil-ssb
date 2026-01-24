@@ -203,6 +203,29 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             padding: 16px;
             margin-bottom: 16px;
         }
+
+        /* Highlight the post you jumped to via #anchor */
+        .feed-item:target {
+            outline: 2px solid #3498db;
+            box-shadow: 0 0 0 4px rgba(52, 152, 219, 0.15);
+            scroll-margin-top: 12px;
+        }
+
+        .reply-links {
+            font-size: 12px;
+            color: #7f8c8d;
+            margin-top: 6px;
+        }
+
+        .reply-links a {
+            color: #3498db;
+            text-decoration: none;
+            font-family: monospace;
+        }
+
+        .reply-links a:hover {
+            text-decoration: underline;
+        }
         
         .feed-header {
             display: flex;
@@ -426,6 +449,11 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                 </div>
                 <div class="post-form">
                     <textarea id="postText" placeholder="Write a message..."></textarea>
+                    <input type="text" id="postRecps" placeholder="Private recipients (optional): @...=.ed25519 @...=.ed25519" style="width:100%; margin-top:10px; padding:10px; border:1px solid #ddd; border-radius:4px; font-size:14px; font-family: inherit;" />
+                    <div id="replyBanner" style="display:none; margin-top:10px; padding:8px; background:#fff3cd; border:1px solid #ffeeba; border-radius:4px; font-size:13px;">
+                        Replying to <span id="replyTarget" style="font-family:monospace;"></span>
+                        <button onclick="clearReply()" style="margin-left:10px; padding:4px 10px; background:#95a5a6; color:white; border:none; border-radius:3px; cursor:pointer;">Cancel reply</button>
+                    </div>
                     <div style="margin-top: 10px; display: flex; gap: 10px; align-items: center;">
                         <input type="file" id="fileInput" style="flex: 1;">
                         <button onclick="publishPost()">Publish</button>
@@ -466,6 +494,8 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
     <script>
         let myFeedId = '';
         let currentFilter = null;  // null = all, or a specific author ID
+        let replyRoot = null;
+        let replyBranch = null;
         
         async function loadProfile() {
             try {
@@ -513,6 +543,15 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                 const url = authorId ? `/api/author/${encodeURIComponent(authorId)}` : '/api/feed';
                 const response = await fetch(url);
                 const entries = await response.json();
+
+
+                // Build an index so replies can link to (and preview) their parent posts.
+                const byKey = {};
+                entries.forEach(e => {
+                    if (e && e.key) {
+                        byKey[e.key] = snippetForText(e.text || '');
+                    }
+                });
                 
                 const feed = document.getElementById('feed');
                 
@@ -525,6 +564,36 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                     const isMe = entry.author === myFeedId;
                     const authorClass = isMe ? 'me' : '';
                     const authorDisplay = isMe ? 'You' : entry.author.substring(0, 20) + '...';
+
+
+                    const msgKey = entry.key || '';
+                    const domId = domIdForMsgKey(msgKey);
+
+                    let replyLinks = '';
+                    if (entry.root || entry.branch) {
+                        const rootKey = entry.root || '';
+                        const branchKey = entry.branch || '';
+                        const rootId = rootKey ? domIdForMsgKey(rootKey) : '';
+                        const branchId = branchKey ? domIdForMsgKey(branchKey) : '';
+
+                        const rootPreview = rootKey && byKey[rootKey] ? byKey[rootKey] : '';
+                        const branchPreview = branchKey && byKey[branchKey] ? byKey[branchKey] : '';
+
+                        const rootLink = rootKey
+                            ? `<a href="#${rootId}" title="${escapeHtml(rootKey)}">root</a>${rootPreview ? ` <span style="color:#7f8c8d;">“${escapeHtml(rootPreview)}”</span>` : ''}`
+                            : '';
+
+                        const branchLink = branchKey
+                            ? `<a href="#${branchId}" title="${escapeHtml(branchKey)}">reply-to</a>${branchPreview ? ` <span style="color:#7f8c8d;">“${escapeHtml(branchPreview)}”</span>` : ''}`
+                            : '';
+
+                        if (rootKey && branchKey && rootKey === branchKey) {
+                            replyLinks = `<div class="reply-links">↳ ${rootLink}</div>`;
+                        } else {
+                            const sep = (rootLink && branchLink) ? ' · ' : '';
+                            replyLinks = `<div class="reply-links">↳ ${rootLink}${sep}${branchLink}</div>`;
+                        }
+                    }
                     
                     let imagesHtml = '';
                     if (entry.images && entry.images.length > 0) {
@@ -566,18 +635,23 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                         const likeText = likes.user_liked ? '💙 Unlike' : '🤍 Like';
                         const likeClass = likes.user_liked ? 'like-btn liked' : 'like-btn';
                         const likeCountText = likes.count > 0 ? ` (${likes.count})` : '';
+
+                        const rootKey = entry.root || entry.key;
                         
                         actionsHtml = `<div class="feed-actions">
                             <button class="${likeClass}" onclick="likePost('${entry.key}', ${likes.user_liked})">${likeText}${likeCountText}</button>
+                            <button class="like-btn" onclick="startReply('${rootKey}', '${entry.key}')">↩ Reply</button>
+                            <button class="like-btn" onclick="dmAuthor('${entry.author}')">✉ DM</button>
                         </div>`;
                     }
                     
                     return `
-                        <div class="feed-item">
+                        <div class="feed-item" id="${domId}">
                             <div class="feed-header">
                                 <span class="feed-author ${authorClass}">${authorDisplay}</span>
                                 <span class="feed-time">${entry.time}</span>
                             </div>
+                            ${replyLinks}
                             <div class="feed-content">${escapeHtml(entry.text)}</div>
                             ${imagesHtml}
                             ${filesHtml}
@@ -595,14 +669,23 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
         
         async function publishPost() {
             const text = document.getElementById('postText').value;
+            const recpsRaw = document.getElementById('postRecps').value;
             const fileInput = document.getElementById('fileInput');
             const file = fileInput.files[0];
+
+            const recps = recpsRaw
+                .split(/\\s+/)
+                .map(s => s.trim())
+                .filter(s => s.length > 0);
             
             // If there's a file, use the file upload endpoint
             if (file) {
                 const formData = new FormData();
                 formData.append('file', file);
                 formData.append('text', text);
+                    if (recps.length > 0) formData.append('recps', JSON.stringify(recps));
+                    if (replyRoot) formData.append('root', replyRoot);
+                    if (replyBranch) formData.append('branch', replyBranch);
                 
                 try {
                     const response = await fetch('/api/post-with-file', {
@@ -615,6 +698,8 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                     if (response.ok) {
                         showMessage('Post with file published!', 'success');
                         document.getElementById('postText').value = '';
+                        document.getElementById('postRecps').value = '';
+                        clearReply();
                         fileInput.value = '';
                         setTimeout(() => refreshFeed(), 1000);
                     } else {
@@ -634,7 +719,7 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                     const response = await fetch('/api/post', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text })
+                        body: JSON.stringify({ text, recps, root: replyRoot, branch: replyBranch })
                     });
                     
                     const result = await response.json();
@@ -642,6 +727,8 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                     if (response.ok) {
                         showMessage('Message posted successfully!', 'success');
                         document.getElementById('postText').value = '';
+                        document.getElementById('postRecps').value = '';
+                        clearReply();
                         setTimeout(() => refreshFeed(), 1000);
                     } else {
                         showMessage(result.error || 'Failed to post message', 'error');
@@ -650,6 +737,28 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
                     showMessage('Error posting message', 'error');
                 }
             }
+        }
+
+        function startReply(rootKey, branchKey) {
+            replyRoot = rootKey;
+            replyBranch = branchKey;
+            document.getElementById('replyTarget').textContent = branchKey;
+            document.getElementById('replyBanner').style.display = 'block';
+            // small UX: focus input
+            document.getElementById('postText').focus();
+        }
+
+        function clearReply() {
+            replyRoot = null;
+            replyBranch = null;
+            document.getElementById('replyBanner').style.display = 'none';
+            document.getElementById('replyTarget').textContent = '';
+        }
+
+        function dmAuthor(authorId) {
+            document.getElementById('postRecps').value = authorId;
+            clearReply();
+            document.getElementById('postText').focus();
         }
         
         async function likePost(messageKey, isLiked) {
@@ -791,6 +900,20 @@ HTML_TEMPLATE = '''<!DOCTYPE html>
             const div = document.createElement('div');
             div.textContent = text;
             return div.innerHTML;
+        }
+
+        // Convert an SSB message key like %...=.sha256 into a safe DOM id.
+        function domIdForMsgKey(key) {
+            return 'msg_' + String(key || '').replace(/[^a-zA-Z0-9_-]/g, '_');
+        }
+
+        function snippetForText(t) {
+            t = String(t || '');
+            // remove the "reply arrow" prefix we display
+            t = t.replace(/^↳\s*/, '');
+            // keep it short
+            if (t.length > 80) t = t.slice(0, 80) + '…';
+            return t;
         }
 
 
@@ -1022,14 +1145,24 @@ def parse_feed_entry(entry):
         dt = datetime.fromtimestamp(timestamp / 1000.0)
         time_str = dt.strftime('%Y-%m-%d %H:%M:%S')
         
-        msg_type = content.get('type', 'unknown')
-        text = ''
+        # Public messages have dict content. Private messages are boxed and stored as a string ending in `.box`.
+        if isinstance(content, str) and content.endswith('.box'):
+            msg_type = 'post'
+            text = '🔒 (private message: encrypted .box)'
+        else:
+            msg_type = content.get('type', 'unknown') if isinstance(content, dict) else 'unknown'
+            text = ''
+
+        root = None
+        branch = None
         
         # Handle different message types
-        if msg_type == 'post':
+        if msg_type == 'post' and isinstance(content, dict):
             text = content.get('text', '')
+            root = content.get('root')
+            branch = content.get('branch')
             # Check if it's a reply
-            if content.get('root'):
+            if root:
                 text = f"↳ {text}"
         
         elif msg_type == 'contact':
@@ -1083,7 +1216,7 @@ def parse_feed_entry(entry):
             text = f"({msg_type} message)"
         
         # Handle mentions (images, etc)
-        mentions = content.get('mentions', [])
+        mentions = content.get('mentions', []) if isinstance(content, dict) else []
         images = [m for m in mentions if m.get('type', '').startswith('image/')]
         files = [m for m in mentions if not m.get('type', '').startswith('image/')]
         
@@ -1094,6 +1227,8 @@ def parse_feed_entry(entry):
             'timestamp': timestamp,
             'type': msg_type,
             'text': text,
+            'root': root,
+            'branch': branch,
             'images': images,
             'files': files,
             'raw': content
@@ -1110,6 +1245,9 @@ def get_contacts_summary(entries):
     # First pass: collect names from 'about' messages
     for entry in entries:
         content = entry.get('value', {}).get('content', entry.get('content', {}))
+        # Private messages arrive as boxed strings ("...==.box"), not dicts.
+        if not isinstance(content, dict):
+            continue
         if content.get('type') == 'about':
             about_id = content.get('about', '')
             name = content.get('name', '')
@@ -1204,13 +1342,35 @@ def api_contacts():
 @app.route('/api/post', methods=['POST'])
 def api_post():
     """Publish a new post"""
-    data = request.json
-    text = data.get('text', '').strip()
+    data = request.json or {}
+    text = (data.get('text') or '').strip()
+    root = (data.get('root') or '').strip()
+    branch = (data.get('branch') or '').strip()
+    recps = data.get('recps') or []
     
     if not text:
         return jsonify({'error': 'Empty message'}), 400
     
-    stdout, stderr, code = run_sbotcli(['publish', 'post', text])
+    args = ['publish', 'post']
+    if root:
+        args += ['--root', root]
+    if branch:
+        args += ['--branch', branch]
+
+    # private message recipients: multiple --recps flags
+    FEED_RE = re.compile(r'^@[A-Za-z0-9+/=]+\.ed25519$')
+    if isinstance(recps, list):
+        for r in recps:
+            r = (r or '').strip()
+            if not r:
+                continue
+            if not FEED_RE.match(r):
+                return jsonify({'error': f'Invalid recipient: {r}'}), 400
+            args += ['--recps', r]
+
+    args.append(text)
+
+    stdout, stderr, code = run_sbotcli(args)
     
     if code == 0:
         return jsonify({'success': True, 'message': 'Posted successfully'})
@@ -1352,7 +1512,16 @@ def api_post_with_file():
         return jsonify({'error': 'No file provided'}), 400
     
     file = request.files['file']
-    text = request.form.get('text', '').strip()
+    text = (request.form.get('text') or '').strip()
+    root = (request.form.get('root') or '').strip()
+    branch = (request.form.get('branch') or '').strip()
+    recps_raw = request.form.get('recps')  # JSON array from client
+    recps = []
+    try:
+        if recps_raw:
+            recps = json.loads(recps_raw)
+    except Exception:
+        recps = []
     
     if not file.filename:
         return jsonify({'error': 'No file selected'}), 400
@@ -1470,6 +1639,30 @@ def api_post_with_file():
                 }
             ]
         }
+
+        # Replies (classic tangles)
+        if root:
+            post_content["root"] = root
+        if branch:
+            post_content["branch"] = branch
+
+        # Private posts: adding `recps` triggers boxing in SSB stacks
+        if recps_raw:
+            try:
+                recps = json.loads(recps_raw)
+                if isinstance(recps, list):
+                    FEED_RE = re.compile(r'^@[A-Za-z0-9+/=]+\.ed25519$')
+                    cleaned = []
+                    for r in recps:
+                        r = (r or '').strip()
+                        if r and FEED_RE.match(r):
+                            cleaned.append(r)
+                    if cleaned:
+                        post_content["recps"] = cleaned
+            except Exception:
+                pass
+
+        # (root/branch already set above; recps handled via recps_raw)
         
         # Publish using stdin
         process = subprocess.Popen(
