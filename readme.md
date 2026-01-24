@@ -298,7 +298,99 @@ This gives a rough idea of who is appearing in your local log recently.
 
 ---
 
-## 10) Script: generate commands to give to the other party
+## 10) Post images (blobs) and share them
+
+In SSB you usually share images as **blobs**.
+A blob is addressed by a hash reference that looks like:
+
+```
+&BASE64...=.sha256
+```
+
+### 10.1 Add an image as a blob
+
+Example:
+
+```sh
+sbotcli blobs add ./photo.jpg
+```
+
+It should print a blob reference (`&...=.sha256`).
+
+Save it into a variable:
+
+```sh
+BLOB="$(sbotcli blobs add ./photo.jpg | tail -n1)"
+echo "$BLOB"
+```
+
+### 10.2 Publish a post with the image attached
+
+The clean way is to publish a **raw** message that includes a `mentions` field.
+
+#### JPEG example
+
+```sh
+BLOB="$(sbotcli blobs add ./photo.jpg | tail -n1)"
+
+cat <<EOF | sbotcli publish raw
+{
+  "type": "post",
+  "text": "photo.jpg",
+  "mentions": [
+    {
+      "link": "$BLOB",
+      "name": "photo.jpg",
+      "type": "image/jpeg"
+    }
+  ]
+}
+EOF
+```
+
+#### PNG example
+
+```sh
+BLOB="$(sbotcli blobs add ./image.png | tail -n1)"
+
+cat <<EOF | sbotcli publish raw
+{
+  "type": "post",
+  "text": "image.png",
+  "mentions": [
+    {
+      "link": "$BLOB",
+      "name": "image.png",
+      "type": "image/png"
+    }
+  ]
+}
+EOF
+```
+
+### 10.3 Find blob references in your log (images or other files)
+
+```sh
+sbotcli log | grep -oE '&[A-Za-z0-9+/=]+\.sha256' | tail -n 50
+```
+
+### 10.4 Download a blob by reference
+
+Replace `&THE_BLOB_REF=.sha256`:
+
+```sh
+sbotcli blobs get '&THE_BLOB_REF=.sha256' > out.bin
+```
+
+For an image you can save it as `.jpg` or `.png`, for example:
+
+```sh
+sbotcli blobs get '&THE_BLOB_REF=.sha256' > out.jpg
+```
+
+---
+
+## 11) Script: generate commands to give to the other party
 
 This script prints the exact commands your friend should run
 to **connect to you** and **follow you**.
